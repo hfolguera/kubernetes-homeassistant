@@ -1,85 +1,226 @@
-# Home Assistant Container a Kubernetes
+# Home Assistant on Kubernetes
 
-Desplegament amb una rèplica, PVC a `/config`, `configuration.yaml` en un ConfigMap
-i xarxa habitual dels pods.
-S’utilitzen els valors per defecte de Kubernetes: xarxa pròpia del pod i DNS `ClusterFirst`.
-El namespace existent `homeassistant` es conserva. No cal Helm.
+Deploy [Home Assistant Container](https://www.home-assistant.io/installation/linux/)
+on Kubernetes using plain YAML manifests. This repository provides a single-instance
+setup with persistent storage and a declarative `configuration.yaml`, suitable as a
+starting point for a homelab deployment.
 
-## Valors que has de revisar
+No Helm chart or Kustomize configuration is required.
 
-| Fitxer | Valor | Què has d'adaptar |
-| --- | --- | --- |
-| `homeassistant-pvc.yaml` | `storageClassName` (omès) | Afegeix-lo a `spec` per escollir una StorageClass. Si el deixes omès, cal una classe per defecte o un PV compatible preparat manualment. |
-| `homeassistant-pvc.yaml` | `storage: 10Gi` | Capacitat inicial de configuració i historial. |
-| `homeassistant-deployment.yaml` | `image: …:latest` | Etiqueta actual amb `imagePullPolicy: Always`. Pots fixar una versió per controlar les actualitzacions; mantén alineades les imatges de l’initContainer i del contenidor principal. |
-| `homeassistant-config.yaml` | `data.configuration.yaml` | Configuració declarativa de HA, sense credencials. |
-| `homeassistant-deployment.yaml` | `TZ: Europe/Madrid` | Zona horària del contenidor. Revisa també la configuració d'ubicació i hora durant l'onboarding. |
-| `homeassistant-deployment.yaml` | `resources` | CPU i memòria segons la càrrega; els valors inclosos són un punt de partida. |
-| `homeassistant-service.yaml` | `nodePort: 30123` | Port lliure dins del rang NodePort del clúster, accessible des de la LAN. |
+## Overview
 
-Consulta classes i nodes abans de triar els valors:
+The deployment includes:
+
+- A dedicated `homeassistant` namespace.
+- One Home Assistant replica with a `Recreate` deployment strategy.
+- A 10 GiB PersistentVolumeClaim (PVC) mounted at `/config`.
+- A ConfigMap providing a read-only `/config/configuration.yaml` through `subPath`.
+- An init container that creates empty automation, script, and scene files on a new volume.
+- A headless Service exposing port `8123` within the cluster.
+- Startup, readiness, and liveness probes, plus CPU and memory requests and limits.
+
+Home Assistant uses the pod network. The manifests do not enable `hostNetwork`,
+mount USB devices, or require a privileged container.
+
+This is Home Assistant Container: Supervisor and the app/add-on store are not
+included. Services such as an MQTT broker or Zigbee2MQTT must be deployed separately
+if needed. A single replica and persistent storage do not provide active-active
+high availability.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `homeassistant-namespace.yaml` | Dedicated namespace. |
+| `homeassistant-config.yaml` | ConfigMap containing `configuration.yaml`. |
+| `homeassistant-pvc.yaml` | Persistent storage for configuration and runtime data. |
+| `homeassistant-deployment.yaml` | Init container, Home Assistant container, mounts, resources, and probes. |
+| `homeassistant-service.yaml` | Internal headless Service on TCP port `8123`. |
+| `automations/` | Optional examples referencing specific devices; not deployed automatically. |
+
+## Prerequisites
+
+- A working Kubernetes cluster with Linux nodes and access to `ghcr.io`.
+- `kubectl` configured with permission to create the objects listed above.
+- A default StorageClass, an explicitly selected StorageClass, or a matching
+  pre-provisioned PersistentVolume.
+- Network connectivity from the Home Assistant pod to your devices and any
+  required internet services.
+- An ingress controller and DNS/TLS configuration only if you choose to publish
+  Home Assistant through an Ingress.
+
+Check your context, nodes, and storage before proceeding:
 
 ```sh
-kubectl get storageclass
+kubectl config current-context
 kubectl get nodes -o wide
+kubectl get storageclass
 ```
 
-Utilitza emmagatzematge amb semàntica de disc local adequada per a SQLite,
-la base de dades d'historial per defecte. Evita NFS per a aquest SQLite;
-si necessites NFS, planteja una base de dades externa compatible per al Recorder.
-Amb un volum local, el pod queda condicionat al node i a la disponibilitat del disc.
-Un volum replicat no substitueix les còpies de seguretat.
+Use storage appropriate for the default SQLite history database. If you plan to
+use network storage, review the [Recorder storage guidance](https://www.home-assistant.io/integrations/recorder/)
+and consider a supported external database. Local volumes can tie the workload to
+a particular node. Replicated storage does not replace backups.
 
-## Validar i desplegar
+## 1. Get the manifests
 
-Executa les ordres des d'aquest directori i comprova primer el context:
+Clone this repository, then enter its directory:
 
 ```sh
-cd /Users/hfolguera/Documents/Homelab/kubernetes-homeassistant
-kubectl config current-context
+git clone https://github.com/hfolguera/kubernetes-homeassistant.git
+cd kubernetes-homeassistant
+```
+
+If you already have a local checkout, run the remaining commands from its root.
+
+## 2. Customize the configuration
+
+**Review the files before deploying.** The current ConfigMap includes an existing
+installation's external URL, template sensors, and an away-mode helper. These are
+examples to adapt or remove; they are not prerequisites for Home Assistant.
+
+| File | Setting | What to change |
+| --- | --- | --- |
+| `homeassistant-config.yaml` | `homeassistant.external_url` | Replace the existing address with your own URL, or remove this setting until you publish the service. |
+| `homeassistant-config.yaml` | `template` and `input_boolean` | Remove the example sections for a clean install, or adapt their names, entity IDs, and units to your devices. |
+| `homeassistant-pvc.yaml` | `spec.resources.requests.storage` | Adjust the default `10Gi` capacity to your expected history and storage needs. |
+| `homeassistant-pvc.yaml` | `spec.storageClassName` | Add a StorageClass name if you do not want to use the cluster default. |
+| `homeassistant-deployment.yaml` | Both container `image` values | The manifests use `latest`. Pin both images to the same release tag or digest if you want controlled upgrades. |
+| `homeassistant-deployment.yaml` | `TZ` | Replace `Europe/Madrid` with your time zone. Also set Home Assistant's location and time zone during onboarding. |
+| `homeassistant-deployment.yaml` | `resources` | Adjust requests and limits for your cluster and integrations. |
+
+For a minimal installation, replace the contents of the ConfigMap's
+`data.configuration.yaml` block with:
+
+```yaml
+default_config:
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
+```
+
+Keep the surrounding ConfigMap structure and indent this configuration beneath
+`configuration.yaml: |` in `homeassistant-config.yaml`.
+
+The init container creates these three included files only if they do not already
+exist. Automations, scripts, and scenes remain editable through Home Assistant and
+persist on the PVC. The examples in `automations/` are not Kubernetes manifests;
+do not apply them with `kubectl`.
+
+If you rename the namespace or resources, update their references consistently
+across all manifests.
+
+## 3. Create the namespace
+
+```sh
 kubectl apply -f homeassistant-namespace.yaml
-kubectl apply --dry-run=client -f homeassistant-config.yaml -f homeassistant-pvc.yaml -f homeassistant-deployment.yaml -f homeassistant-service.yaml
-kubectl apply -f homeassistant-config.yaml -f homeassistant-pvc.yaml -f homeassistant-deployment.yaml -f homeassistant-service.yaml
+```
+
+## 4. Validate the manifests
+
+```sh
+kubectl apply --dry-run=client \
+  -f homeassistant-config.yaml \
+  -f homeassistant-pvc.yaml \
+  -f homeassistant-service.yaml \
+  -f homeassistant-deployment.yaml
+```
+
+This checks Kubernetes objects; it does not validate the embedded Home Assistant
+configuration, storage provisioning, or device connectivity.
+
+## 5. Create the configuration and persistent storage
+
+```sh
+kubectl apply -f homeassistant-config.yaml
+kubectl apply -f homeassistant-pvc.yaml
+```
+
+A PVC using a StorageClass with `WaitForFirstConsumer` may remain `Pending` until
+the Deployment is created and Kubernetes can select a node.
+
+## 6. Create the Service and Deployment
+
+```sh
+kubectl apply -f homeassistant-service.yaml
+kubectl apply -f homeassistant-deployment.yaml
 kubectl -n homeassistant rollout status deployment/homeassistant --timeout=15m
-kubectl -n homeassistant get pods -o wide
-kubectl -n homeassistant get pvc
-kubectl -n homeassistant get service homeassistant
+```
+
+Verify the resources and initial logs:
+
+```sh
+kubectl -n homeassistant get pods,pvc,service
 kubectl -n homeassistant logs deployment/homeassistant --tail=100
 ```
 
-El PVC necessita un provisionador o un PV compatible. Una StorageClass amb
-`WaitForFirstConsumer` pot mantenir el PVC pendent fins que es planifiqui el pod.
-Si el pod queda pendent o no arrenca:
+The `Recreate` strategy stops the previous pod before starting its replacement
+during a deployment update. Keep `replicas: 1` so multiple instances do not write
+to the same configuration and database.
+
+## 7. Open Home Assistant
+
+For initial setup, forward the Service to your local machine:
 
 ```sh
-kubectl -n homeassistant describe pvc homeassistant-config
-kubectl -n homeassistant describe pods -l app=homeassistant
+kubectl -n homeassistant port-forward service/homeassistant 8123:8123
 ```
 
-## Configuració amb ConfigMap i PVC
+Keep the command running and open **http://localhost:8123**. Complete onboarding:
+create the administrator account, set your home location and time zone, and add
+your integrations. The location is used by features such as sunrise and sunset
+calculations.
 
-El ConfigMap `homeassistant-configuration` proporciona només
-`/config/configuration.yaml`, muntat amb `subPath` i en mode de només lectura.
-La resta de `/config` continua al PVC: `.storage`, configuració de ZHA,
-usuaris, historial i fitxers creats des de la interfície.
+Port forwarding provides temporary local access. The included Service is
+**headless** (`clusterIP: None`): it does not allocate a virtual ClusterIP or
+publish a NodePort or external address. Other pods can reach Home Assistant at:
 
-La configuració inicial carrega `default_config` i inclou `automations.yaml`,
-`scripts.yaml` i `scenes.yaml`. Un initContainer crea aquests tres fitxers
-amb contingut buit vàlid si no existeixen, sense sobreescriure els existents.
-Aquests fitxers continuen sent editables des de HA i persisteixen al PVC.
+```text
+http://homeassistant.homeassistant:8123
+```
 
-**Si ja tens HA configurat**, fes una còpia de seguretat i trasllada la
-configuració YAML existent a `data.configuration.yaml` abans d'aplicar el
-Deployment. El muntatge amaga qualsevol `configuration.yaml` existent al PVC,
-però no l'esborra ni en fusiona el contingut. La configuració inicial del
-ConfigMap substitueix, a efectes d'execució, la que es llegia del PVC.
+With the default Kubernetes DNS search configuration, this resolves the Service
+in the `homeassistant` namespace without assuming a particular cluster domain.
 
-Edita el ConfigMap als manifests; HA no pot modificar el fitxer muntat.
-No hi guardis contrasenyes ni tokens. Si necessites `!secret`, prepara un
-Kubernetes Secret i munta'l com `/config/secrets.yaml`; aquesta base no crea
-cap Secret.
+### Optional: publish through an Ingress
 
-Per actualitzar la configuració:
+An Ingress is not included. Create one using your controller's ingress class,
+hostname, and TLS configuration. Its backend should reference Service
+`homeassistant`, port `8123`, in the `homeassistant` namespace. Confirm that your
+controller supports headless Services, or adapt the Service before exposing it.
+Home Assistant also requires WebSocket support through the proxy.
+
+Configure Home Assistant to accept the reverse proxy. On recent versions, these
+settings are under **Settings → System → Network → HTTP server**: enable trust for
+`X-Forwarded-For` and add the proxy's source IP address or CIDR to trusted proxies.
+Older releases use `http.use_x_forwarded_for` and `http.trusted_proxies` in YAML;
+follow the documentation for your installed version.
+
+Use the smallest suitable trusted range that covers the proxy source addresses
+as seen by Home Assistant. Set `homeassistant.external_url` to your published URL
+if you keep that setting in the ConfigMap.
+
+See the [HTTP and reverse proxy documentation](https://www.home-assistant.io/integrations/http/)
+for current configuration details.
+
+## Configuration and secrets
+
+The ConfigMap owns only `/config/configuration.yaml`. The PVC stores the rest of
+`/config`, including `.storage`, users, integration settings, history, custom
+components, and the included automation, script, and scene files.
+
+When migrating an existing installation, back up `/config` and merge your YAML
+into the ConfigMap first. The `subPath` mount hides an existing
+`configuration.yaml` on the PVC while the container runs; it does not merge or
+delete that file. Home Assistant cannot edit the mounted configuration file.
+
+Do not commit passwords or tokens to the ConfigMap. For `!secret` references,
+provide a `secrets.yaml` through a separate Kubernetes Secret mounted into the
+container, or another appropriate secret-management workflow. These manifests
+do not create a Secret or that mount.
+
+After editing the ConfigMap:
 
 ```sh
 kubectl apply -f homeassistant-config.yaml
@@ -88,91 +229,95 @@ kubectl -n homeassistant rollout status deployment/homeassistant --timeout=15m
 kubectl -n homeassistant logs deployment/homeassistant --tail=100
 ```
 
-Els muntatges `subPath` no s'actualitzen dins dels pods existents. Cal recrear
-el pod amb `rollout restart`; reiniciar només HA des de la seva interfície no
-actualitza aquest muntatge. Revisa la configuració abans d'aplicar-la: una
-configuració invàlida pot impedir l'arrencada normal.
+ConfigMap files mounted using `subPath` are not refreshed inside an existing pod.
+A restart from the Home Assistant UI alone will not refresh this mount; recreate
+the pod using the command above.
 
-## Accés i xarxa
+## Device connectivity
 
-El Service `homeassistant` de tipus NodePort publica HA a:
+LAN discovery using mDNS or SSDP may not cross the pod network. If discovery does
+not find a device, configure its IP address or hostname manually where the
+integration supports it. Ensure routes, firewalls, and NetworkPolicies allow the
+required connections.
 
-```text
-http://IP_LAN_D_UN_NODE:30123
-```
+An Ethernet Zigbee coordinator can be reached over the network without a USB
+mount. ZHA is included with Home Assistant, but must be configured with a
+compatible coordinator. USB and Bluetooth devices require additional host access
+and Deployment configuration that this repository does not provide.
 
-Utilitza una IP de node accessible des de la LAN i permet el port TCP 30123
-al tallafoc corresponent. Amb la política per defecte `externalTrafficPolicy: Cluster`,
-el node d'entrada pot reenviar el trànsit al pod encara que s'executi en un altre node.
-La disponibilitat de cada IP depèn de la xarxa i de la configuració NodePort del clúster.
+## Upgrades
 
-El mateix Service també proporciona accés intern al clúster:
-
-```text
-http://homeassistant.homeassistant.svc.cluster.local:8123
-```
-
-Aquest nom assumeix el domini de clúster per defecte `cluster.local`.
-No cal afegir un segon Service de tipus ClusterIP: NodePort ja n'inclou les funcions.
-El pod manté la seva pròpia xarxa, sense `hostNetwork` ni `hostPort`.
-Per a aquesta publicació directa no cal Ingress ni configurar un proxy HTTP a HA.
-
-Com a alternativa temporal per accedir des del teu ordinador:
+Back up your data and review the Home Assistant release notes before upgrading.
+For a controlled upgrade, update **both** image references in
+`homeassistant-deployment.yaml` to the same release, then run:
 
 ```sh
-kubectl -n homeassistant port-forward service/homeassistant 8123:8123
+kubectl apply -f homeassistant-deployment.yaml
+kubectl -n homeassistant rollout status deployment/homeassistant --timeout=15m
+kubectl -n homeassistant logs deployment/homeassistant --tail=100
 ```
 
-Mantén l'ordre en execució i obre `http://localhost:8123`.
+If you keep `latest`, applying an unchanged manifest does not restart the pod.
+Use `kubectl -n homeassistant rollout restart deployment/homeassistant` to recreate
+it; `imagePullPolicy: Always` checks the registry when the container starts.
+Expect downtime during restarts and upgrades. Downgrading the image alone may not
+reverse database or configuration migrations; keep a restorable backup.
 
-Per a ZHA amb el SMLIGHT per Ethernet, configura la IP estable i el port TCP
-que indiqui el coordinador. Cal que la xarxa del pod hi tingui connectivitat,
-segons les rutes, tallafocs i NetworkPolicies del clúster.
-No calen permisos USB ni compartir la xarxa del node per a aquesta connexió.
-El descobriment automàtic mDNS/SSDP de la LAN pot no arribar als pods;
-configura manualment les integracions per IP quan sigui necessari.
+## Backups and recovery
 
-La base no munta USB ni D-Bus ni activa `privileged`. Les integracions que
-necessitin Bluetooth o dispositius USB requereixen configuració addicional
-al node i al pod. Container no inclou Supervisor ni botiga d'apps;
-Mosquitto, Zigbee2MQTT o ESPHome es poden desplegar per separat.
+Back up the full `/config` directory and retain the manifests separately. Use
+Home Assistant's backup features where available, or a storage backup process
+that captures consistent application data. Stop Home Assistant before taking a
+raw filesystem copy of an active SQLite database. Back up an external Recorder
+database separately if you use one.
 
-## Actualitzacions i persistència
+Test restoring to a separate environment. Recreating a pod preserves the PVC;
+deleting a PVC or namespace can remove the underlying data, depending on the
+volume's reclaim policy.
 
-Fes una còpia de seguretat abans d'actualitzar. Canvia l'etiqueta de la imatge
-i torna a executar `kubectl apply -f homeassistant-deployment.yaml`.
-Si mantens `latest`, un `rollout restart` força un nou pod i comprova la imatge al registre;
-tornar a aplicar el mateix manifest no provoca per si sol un reinici. `Recreate` atura el pod anterior abans
-d'arrencar el nou durant un desplegament: hi haurà una interrupció del servei.
-Mantén una sola rèplica. Això no proporciona alta disponibilitat activa-activa.
-
-Les dades i la configuració gestionada des de la UI persisteixen al PVC.
-El `configuration.yaml` actiu prové del ConfigMap. Recrear el pod no esborra el PVC.
-**No eliminis el PVC ni el namespace per reiniciar:** pots perdre les dades
-segons la política de retenció del volum.
-Per reiniciar:
+## Troubleshooting
 
 ```sh
-kubectl -n homeassistant rollout restart deployment/homeassistant
+# Scheduling, storage, image pulls, and mount errors
+kubectl -n homeassistant get pods -o wide
+kubectl -n homeassistant describe pods -l app=homeassistant
+kubectl -n homeassistant describe pvc homeassistant-config
+kubectl -n homeassistant get events --sort-by=.metadata.creationTimestamp
+
+# Application and initialization logs
+kubectl -n homeassistant logs deployment/homeassistant --tail=200
+kubectl -n homeassistant logs deployment/homeassistant -c initialize-config
 ```
 
-La comprovació d'arrencada permet aproximadament deu minuts fins que s'obri
-el port. Les probes TCP comproven que accepti connexions, no la salut de cada
-integració. El procés disposa de 60 segons per aturar-se ordenadament.
+| Symptom | Check |
+| --- | --- |
+| PVC stays `Pending` | StorageClass, provisioner, available capacity, and volume topology. `WaitForFirstConsumer` waits for scheduling. |
+| Pod stays `Pending` | Resource availability, PVC events, and scheduling constraints. |
+| Container repeatedly restarts | Logs, YAML syntax, file permissions, memory limits, and initialization logs. |
+| ConfigMap changes are missing | Recreate the pod to refresh the `subPath` mount. |
+| Reverse proxy requests are rejected | HTTP proxy settings and the actual source IP or CIDR of the ingress controller. |
+| LAN devices are not discovered | Pod-to-LAN connectivity and multicast boundaries; try manual configuration. |
 
-## Referències
+The TCP probes verify that port `8123` accepts connections. They do not verify the
+health of individual integrations. The startup probe allows approximately ten
+minutes for initialization.
 
-- [Instal·lació oficial de Home Assistant Container](https://www.home-assistant.io/installation/linux/)
-- [DNS dels pods](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/)
-- [Recorder i bases de dades](https://www.home-assistant.io/integrations/recorder/)
+## Removal
 
-- [Services de tipus NodePort](https://kubernetes.io/docs/concepts/services-networking/service/#type-nodeport)
+To remove the workload while retaining its data and configuration:
 
-- [ConfigMaps i muntatges subPath](https://kubernetes.io/docs/concepts/configuration/configmap/)
-- [Configuració YAML de Home Assistant](https://www.home-assistant.io/docs/configuration/splitting_configuration/)
+```sh
+kubectl delete -f homeassistant-deployment.yaml -f homeassistant-service.yaml
+```
 
-## OAuth del servidor MCP
+Keep the namespace, ConfigMap, and PVC for redeployment. Delete them separately
+only when you intend to discard the installation and have verified your backups.
 
-El ConfigMap defineix `homeassistant.external_url` amb la URL HTTPS de l’Ingress
-perquè HA anunciï URLs OAuth absolutes als clients MCP. Adapta aquest valor si
-canvies de domini. La configuració de Codex utilitza aquesta base més `/api/mcp`.
+## References
+
+- [Home Assistant Container installation](https://www.home-assistant.io/installation/linux/)
+- [Home Assistant YAML configuration](https://www.home-assistant.io/docs/configuration/)
+- [HTTP and reverse proxies](https://www.home-assistant.io/integrations/http/)
+- [Zigbee Home Automation](https://www.home-assistant.io/integrations/zha/)
+- [Kubernetes ConfigMaps](https://kubernetes.io/docs/concepts/configuration/configmap/)
+- [Kubernetes persistent volumes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)
