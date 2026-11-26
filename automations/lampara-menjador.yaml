@@ -1,0 +1,50 @@
+- id: lampara_menjador_horari_solar
+  alias: "Làmpada menjador · Horari solar"
+  description: >-
+    Encesa a la posta del sol i apagada a les 23:00.
+    Encesa a les 07:00 només si encara no ha sortit el sol i apagada a la sortida.
+    Els esdeveniments solars es calculen per la ubicació de HA (Vallirana),
+    i els horaris fixos utilitzen Europe/Madrid, inclòs el canvi d'hora.
+  triggers:
+    - trigger: sun
+      event: sunset
+      id: posta
+    - trigger: time
+      at: "23:00:00"
+      id: nit
+    - trigger: time
+      at: "07:00:00"
+      id: mati
+    - trigger: sun
+      event: sunrise
+      id: sortida
+  conditions: []
+  actions:
+    - choose:
+        - conditions:
+            - condition: trigger
+              id: posta
+          sequence:
+            - action: switch.turn_on
+              target:
+                entity_id: switch.living_room_lampara_menjador_sonoff_1000a409dd
+        - conditions:
+            - condition: trigger
+              id: mati
+            - condition: state
+              entity_id: sun.sun
+              state: below_horizon
+          sequence:
+            - action: switch.turn_on
+              target:
+                entity_id: switch.living_room_lampara_menjador_sonoff_1000a409dd
+        - conditions:
+            - condition: trigger
+              id:
+                - nit
+                - sortida
+          sequence:
+            - action: switch.turn_off
+              target:
+                entity_id: switch.living_room_lampara_menjador_sonoff_1000a409dd
+  mode: single

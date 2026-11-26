@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: homeassistant
+  namespace: homeassistant
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: homeassistant
+  template:
+    metadata:
+      labels:
+        app: homeassistant
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      # Prepara els includes en un PVC nou; conserva els fitxers existents.
+      initContainers:
+        - name: initialize-config
+          # Mantén aquesta imatge alineada amb la del contenidor principal.
+          image: ghcr.io/home-assistant/home-assistant:latest
+          imagePullPolicy: Always
+          command: ["python3", "-c"]
+          args:
+            - |
+              from pathlib import Path
+              defaults = {
+                  "automations.yaml": "[]\n",
+                  "scripts.yaml": "{}\n",
+                  "scenes.yaml": "[]\n",
+              }
+              for name, content in defaults.items():
+                  try:
+                      with (Path("/config") / name).open("x") as file:
+                          file.write(content)
+                  except FileExistsError:
+                      pass
+          volumeMounts:
+            - name: config
+              mountPath: /config
+      containers:
+        - name: homeassistant
+          image: ghcr.io/home-assistant/home-assistant:latest
+          imagePullPolicy: Always
+          env:
+            - name: TZ
+              value: Europe/Madrid
+          ports:
+            - name: http
+              containerPort: 8123
+              protocol: TCP
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: configuration
+              mountPath: /config/configuration.yaml
+              subPath: configuration.yaml
+              readOnly: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: '2'
+              memory: 2Gi
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: homeassistant-config
+        - name: configuration
+          configMap:
+            name: homeassistant-configuration
+            items:
+              - key: configuration.yaml
+                path: configuration.yaml

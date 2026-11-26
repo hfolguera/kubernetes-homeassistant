@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: homeassistant-configuration
+  namespace: homeassistant
+data:
+  configuration.yaml: |
+    default_config:
+
+    # URL de l’Ingress; necessària per anunciar URLs OAuth absolutes.
+    homeassistant:
+      external_url: "https://homeassistant.calfolguera.freemyip.com"
+
+    # Aquests fitxers romanen al PVC i es poden editar des de la UI.
+    automation: !include automations.yaml
+    script: !include scripts.yaml
+    scene: !include scenes.yaml
+
+    # Sensors de lectura per al dashboard Climate i l'historial.
+    template:
+      - sensor:
+          - name: "Temperatura casa"
+            unique_id: temperatura_casa_meross
+            device_class: temperature
+            state_class: measurement
+            unit_of_measurement: "°C"
+            availability: "{{ state_attr('climate.living_room_smart_wi_fi_thermostat', 'current_temperature') is number }}"
+            state: "{{ state_attr('climate.living_room_smart_wi_fi_thermostat', 'current_temperature') }}"
+          - name: "Temperatura exterior Vallirana"
+            unique_id: temperatura_exterior_vallirana_met_no
+            device_class: temperature
+            state_class: measurement
+            unit_of_measurement: "°C"
+            availability: "{{ state_attr('weather.home', 'temperature') is number }}"
+            state: "{{ state_attr('weather.home', 'temperature') }}"
+
+    # Mode general: només indica absència; no controla cap dispositiu.
+    input_boolean:
+      fora_de_casa:
+        name: "Fora de casa"
+        icon: mdi:home-export-outline

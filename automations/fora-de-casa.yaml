@@ -1,0 +1,31 @@
+- id: fora_de_casa_presencia_iphone_hug
+  alias: "Fora de casa · Presència iPhone d’Hug"
+  description: >-
+    Sincronitza només el mode general amb la ubicació de l'iPhone d'Hug.
+    A casa el desactiva; fora de casa l'activa, també si és en una altra zona.
+    Ignora estats desconeguts o no disponibles i se sincronitza en arrencar HA.
+    No modifica el termòstat ni cap dispositiu físic.
+  triggers:
+    - trigger: state
+      entity_id: device_tracker.iphone_dhug
+      to: null
+    - trigger: homeassistant
+      event: start
+  conditions:
+    - condition: template
+      value_template: "{{ states('device_tracker.iphone_dhug') not in ['unknown', 'unavailable', 'none', ''] }}"
+  actions:
+    - choose:
+        - conditions:
+            - condition: state
+              entity_id: device_tracker.iphone_dhug
+              state: home
+          sequence:
+            - action: input_boolean.turn_off
+              target:
+                entity_id: input_boolean.fora_de_casa
+      default:
+        - action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.fora_de_casa
+  mode: restart
