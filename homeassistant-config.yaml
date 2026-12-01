@@ -39,3 +39,8 @@ data:
       fora_de_casa:
         name: "Fora de casa"
         icon: mdi:home-export-outline
+
+    # Export metrics for authenticated Prometheus scrapes.
+    prometheus:
+      namespace: homeassistant
+      requires_auth: true
